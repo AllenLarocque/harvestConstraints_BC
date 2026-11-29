@@ -8,7 +8,9 @@ test_that("a park polygon gives zone protected with one noHarvest rule", {
   expect_identical(r$type, "noHarvest")
   expect_identical(r$category, "protected")
   expect_identical(r$source, layerNames[["parks"]])
-  expect_true(is.na(r$minAge) && is.na(r$maxShare) && is.na(r$belowAge))
+  expect_true(is.na(r$minAge) && is.na(r$maxShare) && is.na(r$belowAge) &&
+                is.na(r$rotationAge))
+  expect_type(hc$rules$rotationAge, "double")
   expect_length(zoneCells(hc, "protected"), 30L)
 })
 
@@ -34,7 +36,7 @@ test_that("only no-harvest WHA polygons make a zone", {
   expect_length(zoneCells(hc, "wildlifeHabitatNoHarvest"), 20L)
 })
 
-test_that("UWR: no-harvest, one minAge zone per listed species, unlisted species dropped", {
+test_that("UWR: no-harvest, one rotation zone per listed species, unlisted species dropped", {
   uwr <- rbind(rect(0, 200, 0, 1000, TIMBER_HARVEST_CODE = "NO HARVEST ZONE", SPECIES_1 = "M-ODHE"),
                rect(200, 400, 0, 1000, TIMBER_HARVEST_CODE = "CONDITIONAL HARVEST ZONE",
                     SPECIES_1 = "M-ODHE"),
@@ -44,9 +46,11 @@ test_that("UWR: no-harvest, one minAge zone per listed species, unlisted species
   hc <- runRules()
   expect_setequal(names(hc$zones), c("ungulateWinterRange_noHarvest", "ungulateWinterRange_M-ODHE"))
   r <- hc$rules[zoneLayer == "ungulateWinterRange_M-ODHE"]
-  expect_identical(r$type, "minAge")
-  expect_equal(r$minAge, 160)
-  expect_identical(r$ruleID, "ungulateWinterRange_M-ODHE:minAge")
+  expect_identical(r$type, "rotation")
+  expect_equal(r$rotationAge, 160)
+  expect_true(is.na(r$minAge))
+  expect_identical(r$ruleID, "ungulateWinterRange_M-ODHE:rotation")
+  expect_false(any(hc$rules$type == "minAge"))
   expect_true(all(hc$rules$category == "wildlife"))
   expect_length(zoneCells(hc, "ungulateWinterRange_M-ODHE"), 20L)
 })
@@ -68,7 +72,7 @@ test_that("VQO PR over the left half: maxShareBelowAge 0.10 below the median gre
   expect_identical(r$category, "visual")
   expect_equal(r$maxShare, 0.10)
   expect_equal(r$belowAge, 15)
-  expect_true(is.na(r$minAge))
+  expect_true(is.na(r$minAge) && is.na(r$rotationAge))
   expect_identical(r$source, layerNames[["vli"]])
 })
 

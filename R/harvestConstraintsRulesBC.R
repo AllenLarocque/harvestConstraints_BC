@@ -5,7 +5,9 @@
 #' (a 1/NA layer) plus a rule in the `harvestConstraints` schema of
 #' integrationSchemas, instead of turning it into a rotation age. Area-share
 #' rules (`maxShareBelowAge`) stay area shares, so each planner can translate
-#' them its own way.
+#' them its own way. A conditional-harvest ungulate winter range carries a
+#' rotation for the zone, so it is a `rotation` rule (`rotationAge`), not a
+#' per-pixel `minAge`.
 #'
 #' Zones are rasterized through `timberSupply::rotationLayer()` with a constant
 #' field of 1, so their footprint is the one timberSupply uses. A layer that is
@@ -45,8 +47,8 @@ harvestConstraintsRulesBC <- function(rasterToMatch, yieldTablesCumulative, yiel
     }
     timberSupply::rotationLayer(v, "one", rasterToMatch, name)
   }
-  addZone <- function(name, zone, type, category, source,
-                      minAge = NA_real_, maxShare = NA_real_, belowAge = NA_real_) {
+  addZone <- function(name, zone, type, category, source, minAge = NA_real_,
+                      maxShare = NA_real_, belowAge = NA_real_, rotationAge = NA_real_) {
     zone <- terra::mask(zone, rasterToMatch)
     names(zone) <- name
     if (is.na(terra::global(zone, "max", na.rm = TRUE)[[1L]])) return(invisible())
@@ -54,7 +56,7 @@ harvestConstraintsRulesBC <- function(rasterToMatch, yieldTablesCumulative, yiel
     rules[[name]] <<- data.table::data.table(
       ruleID = paste0(name, ":", type), zoneLayer = name, type = type, category = category,
       minAge = as.numeric(minAge), maxShare = as.numeric(maxShare),
-      belowAge = as.numeric(belowAge), source = source)
+      belowAge = as.numeric(belowAge), rotationAge = as.numeric(rotationAge), source = source)
     invisible()
   }
   ## maxShareBelowAge zone: belowAge = median green-up age over the zone.
@@ -100,7 +102,8 @@ harvestConstraintsRulesBC <- function(rasterToMatch, yieldTablesCumulative, yiel
             "noHarvest", "wildlife", lyr)
   }
 
-  ## ungulate winter range: no-harvest, and one minAge zone per listed SPECIES_1
+  ## ungulate winter range: no-harvest, and one rotation zone per listed SPECIES_1
+  ## (the conditional-harvest rotation is a zone rotation, not a per-pixel age floor)
   lyr <- "WHSE_WILDLIFE_MANAGEMENT.WCP_UNGULATE_WINTER_RANGE_SP"
   uwr <- timberSupply::bcLayer(lyr, rasterToMatch)
   if (!is.null(uwr)) {
@@ -109,9 +112,9 @@ harvestConstraintsRulesBC <- function(rasterToMatch, yieldTablesCumulative, yiel
             footprint(uwr[noHarvest], "ungulateWinterRange_noHarvest"),
             "noHarvest", "wildlife", lyr)
     cond <- uwr[!noHarvest]
-    minAge <- unname(uwrConditionalRotation[cond$SPECIES_1])
-    cond <- cond[!is.na(minAge)]
-    minAge <- minAge[!is.na(minAge)]
+    rotationAge <- unname(uwrConditionalRotation[cond$SPECIES_1])
+    cond <- cond[!is.na(rotationAge)]
+    rotationAge <- rotationAge[!is.na(rotationAge)]
     species <- sort(unique(cond$SPECIES_1))
     zoneNames <- paste0("ungulateWinterRange_", gsub("[^A-Za-z0-9._-]", "_", species))
     if (anyDuplicated(zoneNames))
@@ -122,8 +125,8 @@ harvestConstraintsRulesBC <- function(rasterToMatch, yieldTablesCumulative, yiel
     for (k in seq_along(species)) {
       sp <- species[k]
       name <- zoneNames[k]
-      addZone(name, footprint(cond[cond$SPECIES_1 == sp], name), "minAge", "wildlife", lyr,
-              minAge = minAge[cond$SPECIES_1 == sp][1L])
+      addZone(name, footprint(cond[cond$SPECIES_1 == sp], name), "rotation", "wildlife", lyr,
+              rotationAge = rotationAge[cond$SPECIES_1 == sp][1L])
     }
   }
 
