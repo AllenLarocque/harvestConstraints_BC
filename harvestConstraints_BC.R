@@ -93,7 +93,9 @@ defineModule(sim, list(
     createsOutput("harvestConstraints", "list",
                   paste("Harvest-constraint zones (1/NA SpatRaster layers, or NULL) and rules",
                         "(data.table, integrationSchemas::harvestConstraintRuleColumns()).")),
-    createsOutput("thlb", "SpatRaster", "Timber harvesting land base: 1 = harvestable, NA = not.")
+    createsOutput("thlb", "SpatRaster", "Timber harvesting land base: 1 = harvestable, NA = not."),
+    createsOutput("thlbReport", "data.table",
+                  "Per-unit THLB report (what thlbReport.csv holds); built in init so a cached init keeps it.")
   )
 ))
 
@@ -102,6 +104,13 @@ doEvent.harvestConstraints_BC <- function(sim, eventTime, eventType) {
     eventType,
     init = {
       sim <- harvestConstraintsBCInit(sim)
+      # Outputs are written in their own event, which is never cached, so a run
+      # that takes init from the cache still writes them.
+      sim <- scheduleEvent(sim, start(sim), "harvestConstraints_BC", "writeOutputs",
+                           eventPriority = .first() + 1)
+    },
+    writeOutputs = {
+      sim <- harvestConstraintsBCWrite(sim)
     },
     warning(noEventWarning(sim))
   )
@@ -125,6 +134,11 @@ harvestConstraintsBCInit <- function(sim) {
     uwrConditionalRotation = P(sim)$uwrConditionalRotation,
     includeDeferrals = P(sim)$includeDeferrals, verbose = P(sim)$verbose)
 
+  sim$thlbReport <- th$report
+  sim
+}
+
+harvestConstraintsBCWrite <- function(sim) {
   if (isTRUE(P(sim)$.writeOutputs)) {
     op <- outputPath(sim)
     dir.create(op, recursive = TRUE, showWarnings = FALSE)
@@ -135,7 +149,7 @@ harvestConstraintsBCInit <- function(sim) {
       unlink(zonesFile)  # this module's file from an earlier run: no zones now
     }
     data.table::fwrite(sim$harvestConstraints$rules, file.path(op, "harvestConstraintRules.csv"))
-    data.table::fwrite(th$report, file.path(op, "thlbReport.csv"))
+    data.table::fwrite(sim$thlbReport, file.path(op, "thlbReport.csv"))
   }
   sim
 }
