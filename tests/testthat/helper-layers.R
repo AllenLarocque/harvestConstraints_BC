@@ -123,6 +123,11 @@ mockThlb <- function(fractions, tsa = rect(0, 1000, 0, 1000, TSA_NUMBER = "40"),
       for (u in units) {
         f <- fractions[[u]]
         if (identical(f, "error")) stop("cannot download ", u)
+        # as the real function: a unit with no polygon in the bbox leaves frac NULL
+        if (identical(f, "empty")) {
+          if (length(units) == 1L) stop("unable to find an inherited method for 'subst' (NULL)")
+          next
+        }
         if (is.null(f)) next
         take <- is.na(out) & f > 0
         out[take] <- f[take]
@@ -145,3 +150,11 @@ colCells <- function(cols) sort(unlist(lapply(cols, function(cl) seq(cl, 100, by
 
 thlbCells <- function(r) which(!is.na(terra::values(r, mat = FALSE)) &
                                  terra::values(r, mat = FALSE) == 1)
+
+# Write a fake official geodatabase for `unit` under destinationPath with the
+# given polygons (e.g. one outside the template, for an empty unit).
+writeOfficialGdb <- function(destinationPath, unit, v) {
+  dir.create(file.path(destinationPath, unit), recursive = TRUE, showWarnings = FALSE)
+  terra::writeVector(v, file.path(destinationPath, unit, paste0(unit, "_thlb.gdb")),
+                     filetype = "OpenFileGDB", layer = paste0(unit, "_thlb"))
+}

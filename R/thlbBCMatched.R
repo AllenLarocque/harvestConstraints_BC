@@ -18,9 +18,12 @@
 #'   combined: a pixel is THLB if any unit marks it.
 #'
 #' A unit whose official THLB cannot be read (download or read error) gets NA
-#' in the report, with the error in `note`, and its pixels (its admin polygon)
-#' fall back to the yield-curve rule, except where a unit that was read covers
-#' them. In
+#' in the report, with the error in `note`, and its pixels fall back to the
+#' yield-curve rule. Precedence follows the coverage of `thlbBC()` (TFL over
+#' TSA): a failed TFL's polygon always falls back; a failed TSA's polygon falls
+#' back except where a TFL that was read covers it. A unit whose geodatabase
+#' holds no polygon in the study area's bounding box is not a failure: its
+#' fraction is 0 (as in the combined read), so its covered pixels are not THLB. In
 #' `"threshold"`, a failure of the combined read falls back to per-unit reads
 #' (then the raster can differ from `thlbBC()`, which would stop).
 #'
@@ -30,12 +33,15 @@
 #' area inside; NA, with a `note`, when the geodatabase cannot be read);
 #' `rasterisedArea_ha`, the sum of fraction x pixel area over covered pixels;
 #' `binaryArea_ha`, the area of the pixels that unit marks; `cutoff`, the
-#' smallest fraction it marks (NA if none); and `note`. The report is built from
+#' smallest fraction it marks (NA if none; under "threshold", marks are limited
+#' to the unit's own covered polygon); and `note`. The report is built from
 #' per-unit reads under both methods, so "threshold" reads the official THLB
-#' twice (the downloads are cached; the rasterization is repeated).
+#' twice (the downloads are cached; the rasterization is repeated). Because each
+#' row uses the unit's own fractions, the "threshold" rows can count area twice
+#' where units overlap and need not sum to the raster.
 #'
-#' Areas use the pixel size, so `rasterToMatch` must have a projected CRS in
-#' metres (an equal-area projection such as BC Albers gives true areas).
+#' Areas use the pixel size, so `rasterToMatch` must have a projected CRS
+#' (WKT `PROJCRS`; not geographic or geocentric) in metres (an equal-area projection such as BC Albers gives true areas).
 #'
 #' @param rasterToMatch Template `SpatRaster` (NA outside the study area).
 #' @param yieldTablesCumulative,yieldTablesId From Biomass_yieldTables.
@@ -49,8 +55,11 @@ thlbBCMatched <- function(rasterToMatch, yieldTablesCumulative, yieldTablesId, d
                           availableTFLs = c("TFL1", "TFL3", "TFL19", "TFL23", "TFL26", "TFL30",
                                             "TFL38", "TFL41", "TFL49", "TFL58", "TFL60")) {
   method <- match.arg(method)
-  if (terra::is.lonlat(rasterToMatch) || !isTRUE(terra::linearUnits(rasterToMatch) == 1))
-    stop("thlbBCMatched: rasterToMatch must have a projected CRS in metres (e.g. EPSG:3005) ",
+  wkt <- terra::crs(rasterToMatch)
+  if (!grepl("^\\s*PROJCRS", wkt) || terra::is.lonlat(rasterToMatch) ||
+      !isTRUE(terra::linearUnits(rasterToMatch) == 1))
+    stop("thlbBCMatched: rasterToMatch must have a projected CRS in metres (e.g. EPSG:3005), ",
+         "not a geographic, geocentric or foot-based one, ",
          "so pixel areas are right")
   pixelArea_ha <- prod(terra::res(rasterToMatch)) / 1e4
 
@@ -74,14 +83,20 @@ thlbBCMatched <- function(rasterToMatch, yieldTablesCumulative, yieldTablesId, d
     !is.na(terra::values(rasterToMatch, mat = FALSE))
   nCell <- length(inCover)
 
-  ## each unit's own fractions (NULL with a note when the read fails)
+  ## each unit's own fractions (NULL with a note when the read fails). A unit
+  ## with no official polygon in the bbox makes thlbOfficialBC() fail (it has
+  ## nothing to rasterize); when its geodatabase is there and holds no feature
+  ## in the bbox, the unit has fraction 0, as in the combined read.
   readUnit <- function(u) {
     tryCatch(list(frac = terra::values(timberSupply::thlbOfficialBC(rasterToMatch, u,
                                                                      destinationPath),
                                        mat = FALSE), note = NA_character_),
              error = function(e) {
+               if (identical(officialFeatureCount(u, rasterToMatch, destinationPath), 0L))
+                 return(list(frac = rep(0, nCell), note = NA_character_))
                message("thlbBCMatched: official THLB of ", u, " not read (",
-                       conditionMessage(e), "); its pixels use the yield-curve rule")
+                       conditionMessage(e), "); its pixels use the yield-curve rule",
+                       if (!grepl("^TFL", u)) " except where a TFL that was read covers them")
                list(frac = NULL, note = paste0("official THLB not read: ", conditionMessage(e)))
              })
   }
@@ -89,8 +104,19 @@ thlbBCMatched <- function(rasterToMatch, yieldTablesCumulative, yieldTablesId, d
     if (i <= length(tsaNumbers)) tsa[as.integer(tsa$TSA_NUMBER) %in% tsaNumbers[i]]
     else tfl[tfl$FOREST_FILE_ID %in% tflUnits[i - length(tsaNumbers)]]
   }
-  markUnit <- function(f) {
-    if (method == "threshold") return(f >= minFraction)
+  polyCache <- list()
+  inPoly <- function(i) {
+    key <- as.character(i)
+    if (is.null(polyCache[[key]]))
+      polyCache[[key]] <<- !is.na(terra::values(terra::rasterize(unitPoly(i), rasterToMatch),
+                                                mat = FALSE))
+    polyCache[[key]]
+  }
+  isTFL <- seq_along(units) > length(tsaNumbers)
+  markUnit <- function(f, i) {
+    ## "threshold": only within the unit's own coverage (so minFraction = 0 does
+    ## not mark pixels outside it)
+    if (method == "threshold") return(f >= minFraction & inCover & inPoly(i))
     n <- min(round(sum(f)), sum(f > 0))
     if (n < 1) return(rep(FALSE, length(f)))
     cutoff <- sort(f[f > 0], decreasing = TRUE)[n]
@@ -103,23 +129,24 @@ thlbBCMatched <- function(rasterToMatch, yieldTablesCumulative, yieldTablesId, d
       return(list(frac = NULL, marked = NULL, note = rd$note))
     f <- rd$frac
     f[!inCover | is.na(f)] <- 0
-    list(frac = f, marked = markUnit(f), note = rd$note)
+    list(frac = f, marked = markUnit(f, i), note = rd$note)
   })
 
-  ## official marks: TRUE if any unit marks; NA (yield-curve rule) outside cover
-  ## and in failed units' polygons that no unit marks
+  ## official marks: TRUE if any unit marks; NA (yield-curve rule) outside
+  ## cover and in failed units' areas that no unit marks. Precedence follows
+  ## `covered` (TFL over TSA): a failed TFL always falls back; a failed TSA
+  ## falls back except where a TFL that was read covers it.
   combine <- function() {
     m <- rep(NA, nCell)
     m[inCover] <- FALSE
     ok <- !vapply(perUnit, function(pu) is.null(pu$frac), logical(1))
-    if (any(!ok)) {
-      inPoly <- function(i) !is.na(terra::values(terra::rasterize(unitPoly(i), rasterToMatch),
-                                                 mat = FALSE))
-      failed <- Reduce(`|`, lapply(which(!ok), inPoly))
-      ## pixels of a unit that was read stay on that unit's marks
-      if (any(ok)) failed <- failed & !Reduce(`|`, lapply(which(ok), inPoly))
-      m[failed & m %in% FALSE] <- NA
+    anyOf <- function(idx) {
+      if (!length(idx)) return(rep(FALSE, nCell))
+      Reduce(`|`, lapply(idx, inPoly))
     }
+    failed <- anyOf(which(!ok & isTFL)) |
+      (anyOf(which(!ok & !isTFL)) & !anyOf(which(ok & isTFL)))
+    m[failed & m %in% FALSE] <- NA
     for (pu in perUnit) if (!is.null(pu$marked)) m[pu$marked] <- TRUE
     m
   }
@@ -203,4 +230,18 @@ officialAreaBC <- function(unit, rasterToMatch, destinationPath) {
     }
     list(area = area, note = note)
   }, error = function(e) fail(conditionMessage(e)))
+}
+
+#' Number of official THLB polygons of one unit in the study area's bbox
+#'
+#' @return An integer, or NA when the geodatabase is missing or unreadable.
+officialFeatureCount <- function(unit, rasterToMatch, destinationPath) {
+  gdb <- list.files(destinationPath, paste0("^", unit, "_thlb\\.gdb$"), recursive = TRUE,
+                    include.dirs = TRUE, full.names = TRUE, ignore.case = TRUE)[1]
+  if (is.na(gdb)) return(NA_integer_)
+  tryCatch({
+    bb <- terra::project(terra::as.polygons(terra::ext(rasterToMatch),
+                                            crs = terra::crs(rasterToMatch)), "EPSG:3005")
+    as.integer(nrow(terra::vect(gdb, filter = bb, what = "attributes")))
+  }, error = function(e) NA_integer_)
 }

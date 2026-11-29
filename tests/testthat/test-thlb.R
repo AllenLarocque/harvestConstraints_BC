@@ -203,3 +203,69 @@ test_that("when a TSA read fails, pixels of a TFL inside it stay on the TFL's ow
   expect_equal(sum(v[tflCells] %in% 1), 10)        # TFL marks, zeros not on yield curves
   expect_true(all(v[colCells(1:8)] == 1))          # failed TSA: productive yield curves
 })
+
+runThlbAt <- function(method, dp, yield = yieldFixture(), ...) {
+  rtm <- template()
+  out <- thlbBCMatched(rtm, yield$yieldTablesCumulative, yield$yieldTablesId,
+                       destinationPath = dp, method = method, ...)
+  expect_silent(integrationSchemas::validateThlb(out$thlb, rtm))
+  out
+}
+
+test_that("a unit with no official polygon in the bbox has fraction 0, not a failed read", {
+  tsa <- rbind(rect(0, 500, 0, 1000, TSA_NUMBER = "40"),
+               rect(500, 1000, 0, 1000, TSA_NUMBER = "41"))
+  fr <- list(tsa40 = cellFractions(colCells(1:5), 0.8), tsa41 = "empty")
+  mockThlb(fr, tsa = tsa)
+  dp <- tempfile("thlb_")
+  writeOfficialGdb(dp, "tsa41", rect(5000, 6000, 5000, 6000, thlb_area_ha = 9))  # off the bbox
+  for (m in c("matchArea", "threshold")) {
+    out <- suppressMessages(runThlbAt(m, dp))
+    rp <- out$report[unit == "tsa41"]
+    expect_equal(rp$rasterisedArea_ha, 0)
+    expect_equal(rp$binaryArea_ha, 0)
+    expect_true(is.na(rp$cutoff))
+    expect_equal(rp$officialArea_ha, 0)
+    expect_true(is.na(rp$note))
+    v <- terra::values(out$thlb, mat = FALSE)
+    expect_false(any(v[colCells(6:10)] %in% 1))   # fraction 0, not the yield-curve rule
+    expect_true(all(v[colCells(1:5)] == 1))
+  }
+})
+
+test_that("a failed read of a published-THLB TFL inside a read TSA falls back to yield curves", {
+  tfl <- rect(800, 1000, 0, 1000, FOREST_FILE_ID = "TFL49")
+  fr <- list(tsa40 = cellFractions(colCells(1:8), 0.1), TFL49 = "error")
+  mockThlb(fr, tsa = rect(0, 1000, 0, 1000, TSA_NUMBER = "40"), tfl = tfl)
+  out <- suppressMessages(runThlb("threshold", yieldFixture(dropPixels = 10)))
+  v <- terra::values(out$thlb, mat = FALSE)
+  expect_true(all(v[setdiff(colCells(9:10), 10)] == 1))  # productive curves
+  expect_true(is.na(v[10]))                               # no curve
+  expect_false(any(v[colCells(1:8)] %in% 1))              # TSA fraction 0.1 < 0.5
+})
+
+test_that("minFraction = 0 marks only covered pixels, also after a failed read", {
+  # TSA 40 = columns 1-5 (read), TSA 41 = columns 6-8 (fails); columns 9-10 uncovered
+  tsa <- rbind(rect(0, 500, 0, 1000, TSA_NUMBER = "40"),
+               rect(500, 800, 0, 1000, TSA_NUMBER = "41"))
+  fr <- list(tsa40 = cellFractions(colCells(1:5), 0.3), tsa41 = "error")
+  mockThlb(fr, tsa = tsa)
+  yield <- yieldFixture(dropPixels = colCells(9:10))      # uncovered pixels: no curve
+  out <- suppressMessages(runThlb("threshold", yield, minFraction = 0))
+  v <- terra::values(out$thlb, mat = FALSE)
+  expect_true(all(v[colCells(1:8)] == 1))   # tsa40 by fraction, tsa41 by yield curve
+  expect_true(all(is.na(v[colCells(9:10)])))
+  expect_equal(out$report[unit == "tsa40"]$binaryArea_ha, 50)
+})
+
+test_that("geocentric and foot-based CRSs are refused for the THLB", {
+  mockThlb(rowFractions())
+  yield <- yieldFixture()
+  for (crs in c("EPSG:4978", "EPSG:2227")) {
+    rtm <- terra::rast(nrows = 10, ncols = 10, xmin = 0, xmax = 1000, ymin = 0, ymax = 1000,
+                       crs = crs, vals = 1)
+    expect_error(thlbBCMatched(rtm, yield$yieldTablesCumulative, yield$yieldTablesId,
+                               destinationPath = tempfile(), method = "matchArea"),
+                 "projected", info = crs)
+  }
+})

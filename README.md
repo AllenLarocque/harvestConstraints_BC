@@ -69,7 +69,11 @@ coverage logic and the yield-curve rule are those of `timberSupply::thlbBC()`.
 
 If a unit's official THLB cannot be downloaded or read, the run goes on: that
 unit's report row is NA with the error in `note`, and its pixels use the
-yield-curve rule, except where a unit that was read covers them.
+yield-curve rule. As in `thlbBC()`'s coverage, a TFL takes precedence over a
+TSA: a failed TFL always falls back; a failed TSA falls back except where a TFL
+that was read covers it. A unit whose geodatabase has no polygon in the study
+area's bounding box is not a failure: its fraction is 0, so its covered pixels
+are not THLB (as in the combined read).
 
 `thlbReport.csv` has one row per unit, from the unit's own fractions:
 `officialArea_ha` (sum of the official polygons' `thlb_area_ha` inside the study
@@ -78,8 +82,11 @@ polygons with NA `thlb_area_ha` dropped and noted; NA with a `note` when the
 geodatabase cannot be read), `rasterisedArea_ha` (sum of fraction x pixel area),
 `binaryArea_ha` (area the unit marks), `cutoff` (smallest fraction it marks) and
 `note`. The report always uses per-unit reads, so `"threshold"` rasterizes the
-official THLB twice. Areas come from the pixel size: `rasterToMatch` must have a
-projected CRS in metres (the module stops otherwise); an equal-area projection
+official THLB twice. Each row comes from that unit's own fractions (under
+`"threshold"`, marks limited to the unit's own covered polygon), so where units
+overlap, area can be counted in two rows and the rows need not sum to the raster. Areas come from the pixel size: `rasterToMatch` must have a
+projected CRS in metres (the module stops on geographic, geocentric or
+foot-based ones); an equal-area projection
 such as BC Albers gives true areas. The official THLB is downloaded to
 `inputPath(sim)/THLB`.
 
