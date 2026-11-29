@@ -153,3 +153,40 @@ test_that("zones are masked to the study area", {
                        yieldTablesId = yield$yieldTablesId), ruleArgs()))
   expect_identical(zoneCells(hc, "protected"), 11:100)
 })
+
+test_that("a zero maxShare gives a noHarvest rule (VQO and community watershed)", {
+  mockLayers(setNames(list(rect(0, 500, 0, 1000, REC_EVQO_CODE = "R"), rect(500, 1000, 0, 1000)),
+                      layerNames[c("vli", "cws")]))
+  yield <- yieldFixture()
+  args <- ruleArgs()
+  args$vqoMaxDisturbed[["R"]] <- 0
+  args$cwMaxDisturbed <- 0
+  rtm <- template()
+  hc <- do.call(harvestConstraintsRulesBC,
+                c(list(rasterToMatch = rtm, yieldTablesCumulative = yield$yieldTablesCumulative,
+                       yieldTablesId = yield$yieldTablesId), args))
+  expect_silent(integrationSchemas::validateHarvestConstraints(hc, rtm))
+  expect_setequal(hc$rules$ruleID, c("visualQuality_R:noHarvest", "communityWatershed:noHarvest"))
+  expect_identical(hc$rules[zoneLayer == "visualQuality_R"]$category, "visual")
+  expect_identical(hc$rules[zoneLayer == "communityWatershed"]$category, "watershed")
+  expect_true(all(is.na(hc$rules$maxShare) & is.na(hc$rules$belowAge)))
+})
+
+test_that("the dropped-rule message is shown even with verbose = 0", {
+  mockLayers(setNames(list(rect(0, 1000, 0, 100)), layerNames[["cws"]]))
+  expect_message(runRules(yieldFixture(dropPixels = 91:100), verbose = 0), "communityWatershed")
+})
+
+test_that("SPECIES_1 codes that sanitize to the same zone name stop", {
+  uwr <- rbind(rect(0, 200, 0, 1000, TIMBER_HARVEST_CODE = "C", SPECIES_1 = "M ODHE"),
+               rect(200, 400, 0, 1000, TIMBER_HARVEST_CODE = "C", SPECIES_1 = "M/ODHE"))
+  mockLayers(setNames(list(uwr), layerNames[["uwr"]]))
+  args <- ruleArgs()
+  args$uwrConditionalRotation <- c(`M ODHE` = 100, `M/ODHE` = 120)
+  yield <- yieldFixture()
+  expect_error(do.call(harvestConstraintsRulesBC,
+                       c(list(rasterToMatch = template(),
+                              yieldTablesCumulative = yield$yieldTablesCumulative,
+                              yieldTablesId = yield$yieldTablesId), args)),
+               "same zone name")
+})

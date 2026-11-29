@@ -57,7 +57,7 @@ defineModule(sim, list(
     defineParameter("includeDeferrals", "logical", FALSE, NA, NA,
                     paste("Scenario: old-growth priority deferral areas as no harvest. Not in the base case",
                           "(100 Mile House TSR 2024).")),
-    defineParameter("verbose", "numeric", 1, 0, NA, "Print the belowAge of each area-share zone."),
+    defineParameter("verbose", "numeric", 1, 0, NA, "Print the belowAge of each area-share zone (dropped rules are always reported)."),
     defineParameter("thlbMethod", "character", "matchArea", NA, NA,
                     paste("How the official THLB fraction becomes a 1/NA THLB: \"matchArea\" marks, per",
                           "management unit, the highest-fraction pixels until the unit's official THLB",
@@ -76,7 +76,8 @@ defineModule(sim, list(
                       "TFL58", "TFL60"), NA, NA,
                     "Tree Farm Licences with a published THLB; other TFLs use the derived THLB."),
     defineParameter(".writeOutputs", "logical", TRUE, NA, NA,
-                    paste("Write harvestConstraintZones.tif (when there are zones),",
+                    paste("Write harvestConstraintZones.tif (when there are zones; an older one is removed",
+                          "when there are none),",
                           "harvestConstraintRules.csv and thlbReport.csv to outputPath(sim)."))
   ),
   inputObjects = bindrows(
@@ -110,7 +111,7 @@ doEvent.harvestConstraints_BC <- function(sim, eventTime, eventType) {
 harvestConstraintsBCInit <- function(sim) {
   method <- match.arg(P(sim)$thlbMethod, c("threshold", "matchArea"))
   th <- thlbBCMatched(sim$rasterToMatch, sim$yieldTablesCumulative, sim$yieldTablesId,
-                      destinationPath = inputPath(sim), method = method,
+                      destinationPath = file.path(inputPath(sim), "THLB"), method = method,
                       age = P(sim)$thlbAge, minB = P(sim)$thlbMinB,
                       minFraction = P(sim)$thlbMinFraction, availableTFLs = P(sim)$availableTFLs)
   integrationSchemas::validateThlb(th$thlb, sim$rasterToMatch)
@@ -127,9 +128,12 @@ harvestConstraintsBCInit <- function(sim) {
   if (isTRUE(P(sim)$.writeOutputs)) {
     op <- outputPath(sim)
     dir.create(op, recursive = TRUE, showWarnings = FALSE)
-    if (!is.null(sim$harvestConstraints$zones))
-      terra::writeRaster(sim$harvestConstraints$zones,
-                         file.path(op, "harvestConstraintZones.tif"), overwrite = TRUE)
+    zonesFile <- file.path(op, "harvestConstraintZones.tif")
+    if (!is.null(sim$harvestConstraints$zones)) {
+      terra::writeRaster(sim$harvestConstraints$zones, zonesFile, overwrite = TRUE)
+    } else if (file.exists(zonesFile)) {
+      unlink(zonesFile)  # this module's file from an earlier run: no zones now
+    }
     data.table::fwrite(sim$harvestConstraints$rules, file.path(op, "harvestConstraintRules.csv"))
     data.table::fwrite(th$report, file.path(op, "thlbReport.csv"))
   }

@@ -1,6 +1,6 @@
 suppressPackageStartupMessages(library(SpaDES.core))
 
-makeSim <- function(params = list(), env = parent.frame()) {
+makeSim <- function(params = list(), env = parent.frame(), outputPath = tempfile("hc_out_")) {
   # Offline tests: do not let simInit install or update reqdPkgs.
   withr::local_options(list(spades.useRequire = FALSE), .local_envir = env)
   yield <- yieldFixture()
@@ -8,7 +8,7 @@ makeSim <- function(params = list(), env = parent.frame()) {
     times = list(start = 0, end = 1),
     modules = "harvestConstraints_BC",
     params = list(harvestConstraints_BC = params, .globals = list(verbose = FALSE)),
-    paths = list(modulePath = dirname(moduleRoot()), outputPath = tempfile("hc_out_"),
+    paths = list(modulePath = dirname(moduleRoot()), outputPath = outputPath,
                  inputPath = tempfile("hc_in_")),
     objects = list(rasterToMatch = template(),
                    yieldTablesCumulative = yield$yieldTablesCumulative,
@@ -18,14 +18,17 @@ makeSim <- function(params = list(), env = parent.frame()) {
 
 test_that("init builds harvestConstraints and thlb and writes the outputs", {
   mockLayers(setNames(list(rect(0, 300, 0, 1000),
-                           rect(0, 500, 0, 1000, REC_EVQO_CODE = "PR")),
-                      layerNames[c("parks", "vli")]))
+                           rect(0, 500, 0, 1000, REC_EVQO_CODE = "PR"),
+                           rect(500, 700, 0, 1000, TIMBER_HARVEST_CODE = "CONDITIONAL HARVEST ZONE",
+                                SPECIES_1 = "M-ODHE")),
+                      layerNames[c("parks", "vli", "uwr")]))
   mockThlb(rowFractions())
   sim <- suppressMessages(spades(makeSim(), debug = FALSE))
   expect_silent(integrationSchemas::validateHarvestConstraints(sim$harvestConstraints,
                                                                sim$rasterToMatch))
   expect_silent(integrationSchemas::validateThlb(sim$thlb, sim$rasterToMatch))
-  expect_setequal(names(sim$harvestConstraints$zones), c("protected", "visualQuality_PR"))
+  expect_setequal(names(sim$harvestConstraints$zones), c("protected", "visualQuality_PR",
+                                                              "ungulateWinterRange_M-ODHE"))
   expect_identical(thlbCells(sim$thlb), 1:60)  # matchArea by default
   op <- outputPath(sim)
   z <- terra::rast(file.path(op, "harvestConstraintZones.tif"))
@@ -48,4 +51,35 @@ test_that("thlbMethod = 'threshold' and .writeOutputs = FALSE; no zones writes n
   op <- outputPath(sim2)
   expect_false(file.exists(file.path(op, "harvestConstraintZones.tif")))
   expect_true(file.exists(file.path(op, "harvestConstraintRules.csv")))
+})
+
+test_that("a run without zones removes a stale harvestConstraintZones.tif", {
+  op <- tempfile("hc_out_")
+  mockThlb(rowFractions())
+  local({
+    mockLayers(setNames(list(rect(0, 300, 0, 1000)), layerNames[["parks"]]))
+    suppressMessages(spades(makeSim(outputPath = op), debug = FALSE))
+  })
+  expect_true(file.exists(file.path(op, "harvestConstraintZones.tif")))
+  mockLayers(list())
+  suppressMessages(spades(makeSim(outputPath = op), debug = FALSE))
+  expect_false(file.exists(file.path(op, "harvestConstraintZones.tif")))
+  expect_equal(nrow(data.table::fread(file.path(op, "harvestConstraintRules.csv"))), 0L)
+})
+
+test_that("the official THLB is downloaded under inputPath(sim)/THLB", {
+  mockLayers(list())
+  seen <- NULL
+  testthat::local_mocked_bindings(
+    bcAdminPolys = function(rasterToMatch, layer = c("TSA", "TFL")) {
+      if (match.arg(layer) == "TSA") rect(0, 1000, 0, 1000, TSA_NUMBER = "40") else emptyVect()
+    },
+    thlbOfficialBC = function(rasterToMatch, units, destinationPath, fineFactor = 10L) {
+      seen <<- destinationPath
+      fractionRaster(rowFractions())
+    },
+    .package = "timberSupply")
+  sim <- suppressMessages(spades(makeSim(), debug = FALSE))
+  expect_identical(normalizePath(seen, mustWork = FALSE),
+                   normalizePath(file.path(inputPath(sim), "THLB"), mustWork = FALSE))
 })

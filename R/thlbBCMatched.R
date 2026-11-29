@@ -7,22 +7,35 @@
 #' The coverage logic and yield-curve fallback are those of
 #' `timberSupply::thlbBC()`.
 #'
-#' - `"threshold"`: a pixel is THLB if its fraction is at least `minFraction`.
-#'   The raster is the one `timberSupply::thlbBC()` returns.
-#' - `"matchArea"`: per management unit, the `N = round(sum(fraction))` pixels
-#'   with the highest fraction (> 0) are THLB, plus every pixel tied at the
-#'   cutoff, so the binary THLB area matches the unit's official THLB area in
-#'   the study area (up to ties). Each pixel belongs to the first unit whose
-#'   polygon covers its centre, in the order TSAs then TFLs, the precedence that
-#'   `thlbOfficialBC()` uses when units overlap.
+#' - `"threshold"`: a pixel is THLB if its fraction (one `thlbOfficialBC()` call
+#'   for all units, as `thlbBC()` makes) is at least `minFraction`. The raster is
+#'   the one `timberSupply::thlbBC()` returns.
+#' - `"matchArea"`: each unit's own fractions come from its own
+#'   `thlbOfficialBC(rasterToMatch, unit, destinationPath)` call. Within the unit,
+#'   the `N = round(sum(fraction))` pixels with the highest fraction (> 0) are
+#'   THLB, plus every pixel tied at the cutoff, so the binary THLB area matches
+#'   the unit's official THLB area in the study area (up to ties). Units are then
+#'   combined: a pixel is THLB if any unit marks it.
 #'
-#' The report has one row per unit: `officialArea_ha`, the sum of the official
-#' polygons' `thlb_area_ha` inside the study area (polygons cut by the study-area
-#' boundary count by their share of area inside; NA, with a `note`, when the
-#' downloaded geodatabase cannot be read); `rasterisedArea_ha`, the sum of
-#' fraction x pixel area over the unit's pixels; `binaryArea_ha`, the area of the
-#' unit's pixels marked from the official fraction; and `cutoff`, the smallest
-#' fraction marked (NA if none).
+#' A unit whose official THLB cannot be read (download or read error) gets NA
+#' in the report, with the error in `note`, and its pixels (its admin polygon)
+#' fall back to the yield-curve rule, except where a unit that was read covers
+#' them. In
+#' `"threshold"`, a failure of the combined read falls back to per-unit reads
+#' (then the raster can differ from `thlbBC()`, which would stop).
+#'
+#' The report has one row per unit, from that unit's own fractions:
+#' `officialArea_ha`, the sum of the official polygons' `thlb_area_ha` inside the
+#' study area (polygons cut by the study-area boundary count by their share of
+#' area inside; NA, with a `note`, when the geodatabase cannot be read);
+#' `rasterisedArea_ha`, the sum of fraction x pixel area over covered pixels;
+#' `binaryArea_ha`, the area of the pixels that unit marks; `cutoff`, the
+#' smallest fraction it marks (NA if none); and `note`. The report is built from
+#' per-unit reads under both methods, so "threshold" reads the official THLB
+#' twice (the downloads are cached; the rasterization is repeated).
+#'
+#' Areas use the pixel size, so `rasterToMatch` must have a projected CRS in
+#' metres (an equal-area projection such as BC Albers gives true areas).
 #'
 #' @param rasterToMatch Template `SpatRaster` (NA outside the study area).
 #' @param yieldTablesCumulative,yieldTablesId From Biomass_yieldTables.
@@ -36,6 +49,10 @@ thlbBCMatched <- function(rasterToMatch, yieldTablesCumulative, yieldTablesId, d
                           availableTFLs = c("TFL1", "TFL3", "TFL19", "TFL23", "TFL26", "TFL30",
                                             "TFL38", "TFL41", "TFL49", "TFL58", "TFL60")) {
   method <- match.arg(method)
+  if (terra::is.lonlat(rasterToMatch) || !isTRUE(terra::linearUnits(rasterToMatch) == 1))
+    stop("thlbBCMatched: rasterToMatch must have a projected CRS in metres (e.g. EPSG:3005) ",
+         "so pixel areas are right")
+  pixelArea_ha <- prod(terra::res(rasterToMatch)) / 1e4
 
   ## as timberSupply::thlbBC()
   tsa <- timberSupply::bcAdminPolys(rasterToMatch, "TSA")
@@ -44,7 +61,6 @@ thlbBCMatched <- function(rasterToMatch, yieldTablesCumulative, yieldTablesId, d
   tsaUnits <- sprintf("tsa%02d", tsaNumbers)
   tflUnits <- intersect(unique(tfl$FOREST_FILE_ID), availableTFLs)
   units <- c(tsaUnits, tflUnits)
-  official <- timberSupply::thlbOfficialBC(rasterToMatch, units, destinationPath)
   covered <- terra::rasterize(tsa, rasterToMatch)
   noData <- tfl[!tfl$FOREST_FILE_ID %in% tflUnits]
   if (nrow(noData))
@@ -52,37 +68,72 @@ thlbBCMatched <- function(rasterToMatch, yieldTablesCumulative, yieldTablesId, d
   if (length(tflUnits))
     covered <- terra::cover(covered, terra::rasterize(tfl[tfl$FOREST_FILE_ID %in% tflUnits],
                                                       rasterToMatch))
-  official <- terra::mask(official, covered)
   derived <- timberSupply::thlbDerivedB(rasterToMatch, yieldTablesCumulative, yieldTablesId,
                                         age, minB)
+  inCover <- !is.na(terra::values(covered, mat = FALSE)) &
+    !is.na(terra::values(rasterToMatch, mat = FALSE))
+  nCell <- length(inCover)
 
-  frac <- terra::values(official, mat = FALSE)
-  inArea <- !is.na(terra::values(rasterToMatch, mat = FALSE))
-
-  ## unit of each pixel: first unit (TSAs, then TFLs) whose polygon covers it
-  unitOf <- rep(NA_integer_, length(frac))
-  unitPolys <- c(lapply(tsaNumbers, function(n) tsa[as.integer(tsa$TSA_NUMBER) %in% n]),
-                 lapply(tflUnits, function(u) tfl[tfl$FOREST_FILE_ID %in% u]))
-  for (i in seq_along(unitPolys)) {
-    hit <- !is.na(terra::values(terra::rasterize(unitPolys[[i]], rasterToMatch), mat = FALSE))
-    unitOf[hit & is.na(unitOf)] <- i
+  ## each unit's own fractions (NULL with a note when the read fails)
+  readUnit <- function(u) {
+    tryCatch(list(frac = terra::values(timberSupply::thlbOfficialBC(rasterToMatch, u,
+                                                                     destinationPath),
+                                       mat = FALSE), note = NA_character_),
+             error = function(e) {
+               message("thlbBCMatched: official THLB of ", u, " not read (",
+                       conditionMessage(e), "); its pixels use the yield-curve rule")
+               list(frac = NULL, note = paste0("official THLB not read: ", conditionMessage(e)))
+             })
   }
-  unitOf[is.na(frac) | !inArea] <- NA_integer_
+  unitPoly <- function(i) {
+    if (i <= length(tsaNumbers)) tsa[as.integer(tsa$TSA_NUMBER) %in% tsaNumbers[i]]
+    else tfl[tfl$FOREST_FILE_ID %in% tflUnits[i - length(tsaNumbers)]]
+  }
+  markUnit <- function(f) {
+    if (method == "threshold") return(f >= minFraction)
+    n <- min(round(sum(f)), sum(f > 0))
+    if (n < 1) return(rep(FALSE, length(f)))
+    cutoff <- sort(f[f > 0], decreasing = TRUE)[n]
+    f >= cutoff & f > 0
+  }
 
-  marked <- if (method == "threshold") {
-    frac >= minFraction
-  } else {
-    m <- rep(NA, length(frac))
-    m[!is.na(frac)] <- FALSE
-    for (i in seq_along(units)) {
-      f <- frac[which(unitOf == i)]
-      n <- min(round(sum(f)), sum(f > 0))
-      if (n > 0) {
-        cutoff <- sort(f[f > 0], decreasing = TRUE)[n]
-        m[which(unitOf == i & frac >= cutoff & frac > 0)] <- TRUE
-      }
+  perUnit <- lapply(seq_along(units), function(i) {
+    rd <- readUnit(units[i])
+    if (is.null(rd$frac))
+      return(list(frac = NULL, marked = NULL, note = rd$note))
+    f <- rd$frac
+    f[!inCover | is.na(f)] <- 0
+    list(frac = f, marked = markUnit(f), note = rd$note)
+  })
+
+  ## official marks: TRUE if any unit marks; NA (yield-curve rule) outside cover
+  ## and in failed units' polygons that no unit marks
+  combine <- function() {
+    m <- rep(NA, nCell)
+    m[inCover] <- FALSE
+    ok <- !vapply(perUnit, function(pu) is.null(pu$frac), logical(1))
+    if (any(!ok)) {
+      inPoly <- function(i) !is.na(terra::values(terra::rasterize(unitPoly(i), rasterToMatch),
+                                                 mat = FALSE))
+      failed <- Reduce(`|`, lapply(which(!ok), inPoly))
+      ## pixels of a unit that was read stay on that unit's marks
+      if (any(ok)) failed <- failed & !Reduce(`|`, lapply(which(ok), inPoly))
+      m[failed & m %in% FALSE] <- NA
     }
+    for (pu in perUnit) if (!is.null(pu$marked)) m[pu$marked] <- TRUE
     m
+  }
+  marked <- if (method == "threshold") {
+    official <- tryCatch(timberSupply::thlbOfficialBC(rasterToMatch, units, destinationPath),
+                         error = function(e) {
+                           message("thlbBCMatched: combined official THLB read failed (",
+                                   conditionMessage(e), "); using per-unit reads")
+                           NULL
+                         })
+    if (is.null(official)) combine()
+    else terra::values(terra::mask(official, covered), mat = FALSE) >= minFraction
+  } else {
+    combine()
   }
 
   ## as timberSupply::thlbBC(): official where covered, else the yield-curve rule
@@ -92,27 +143,21 @@ thlbBCMatched <- function(rasterToMatch, yieldTablesCumulative, yieldTablesId, d
   thlb <- terra::classify(thlb, cbind(0, NA))
   names(thlb) <- "thlb"
 
-  ## report
-  pixelArea <- if (terra::is.lonlat(rasterToMatch)) {
-    terra::values(terra::cellSize(rasterToMatch, unit = "ha"), mat = FALSE)
-  } else {
-    rep(prod(terra::res(rasterToMatch)) / 1e4, length(frac))
-  }
   report <- data.table::rbindlist(lapply(seq_along(units), function(i) {
-    idx <- which(unitOf == i)
-    hit <- idx[marked[idx] %in% TRUE]
+    pu <- perUnit[[i]]
     oa <- officialAreaBC(units[i], rasterToMatch, destinationPath)
-    data.table::data.table(
-      unit = units[i], officialArea_ha = oa$area,
-      rasterisedArea_ha = sum(frac[idx] * pixelArea[idx]),
-      binaryArea_ha = sum(pixelArea[hit]),
-      cutoff = if (length(hit)) min(frac[hit]) else NA_real_,
-      note = oa$note)
+    note <- c(pu$note, oa$note)
+    note <- if (all(is.na(note))) NA_character_ else paste(note[!is.na(note)], collapse = "; ")
+    if (is.null(pu$frac)) {
+      ras <- bin <- cut <- NA_real_
+    } else {
+      ras <- sum(pu$frac) * pixelArea_ha
+      bin <- sum(pu$marked) * pixelArea_ha
+      cut <- if (any(pu$marked)) min(pu$frac[pu$marked]) else NA_real_
+    }
+    data.table::data.table(unit = units[i], officialArea_ha = oa$area, rasterisedArea_ha = ras,
+                           binaryArea_ha = bin, cutoff = cut, note = note)
   }))
-  if (!nrow(report))
-    report <- data.table::data.table(unit = character(), officialArea_ha = numeric(),
-                                     rasterisedArea_ha = numeric(), binaryArea_ha = numeric(),
-                                     cutoff = numeric(), note = character())
   list(thlb = thlb, report = report)
 }
 
@@ -120,8 +165,9 @@ thlbBCMatched <- function(rasterToMatch, yieldTablesCumulative, yieldTablesId, d
 #'
 #' Reads the unit's geodatabase downloaded by `timberSupply::thlbOfficialBC()`
 #' (found the same way), keeps the polygons in the study area's bounding box
-#' (EPSG:3005), cuts them to the study area and sums `thlb_area_ha` scaled by
-#' each polygon's share of area inside.
+#' (EPSG:3005), reading only `thlb_area_ha`, and sums it: in full for polygons
+#' wholly inside the study area, scaled by the share of area inside for polygons
+#' across its boundary. Polygons with NA `thlb_area_ha` are dropped and noted.
 #' @return `list(area, note)`; `area` is NA when the geodatabase is not readable.
 officialAreaBC <- function(unit, rasterToMatch, destinationPath) {
   gdb <- list.files(destinationPath, paste0("^", unit, "_thlb\\.gdb$"), recursive = TRUE,
@@ -135,17 +181,26 @@ officialAreaBC <- function(unit, rasterToMatch, destinationPath) {
   tryCatch({
     bb <- terra::project(terra::as.polygons(terra::ext(rasterToMatch),
                                             crs = terra::crs(rasterToMatch)), "EPSG:3005")
-    v <- terra::vect(gdb, filter = bb)
+    lyr <- terra::vector_layers(gdb)[1]
+    v <- terra::vect(gdb, filter = bb, query = paste0("SELECT thlb_area_ha FROM \"", lyr, "\""))
     if (!"thlb_area_ha" %in% names(v)) return(fail("no thlb_area_ha field"))
-    if (nrow(v) == 0) return(list(area = 0, note = NA_character_))
+    nNA <- sum(is.na(v$thlb_area_ha))
+    note <- if (nNA) paste(nNA, "polygon(s) with NA thlb_area_ha dropped") else NA_character_
+    v <- v[!is.na(v$thlb_area_ha)]
+    if (nrow(v) == 0) return(list(area = 0, note = note))
     sa <- terra::as.polygons(terra::ifel(is.na(rasterToMatch), NA, 1))
     sa <- terra::project(sa, terra::crs(v))
-    v$fullArea <- terra::expanse(v)
-    v <- v[, c("thlb_area_ha", "fullArea")]
-    inside <- terra::intersect(v, sa[, 0])
-    area <- if (nrow(inside)) {
-      sum(inside$thlb_area_ha * terra::expanse(inside) / inside$fullArea, na.rm = TRUE)
-    } else 0
-    list(area = area, note = NA_character_)
+    ## polygons wholly inside count in full; only those across the boundary are cut
+    whole <- terra::is.related(v, sa, "coveredby")
+    area <- sum(v$thlb_area_ha[whole])
+    edge <- v[!whole]
+    if (nrow(edge)) {
+      edge$fullArea <- terra::expanse(edge, transform = FALSE)
+      inside <- terra::intersect(edge, sa[, 0])
+      if (nrow(inside))
+        area <- area + sum(inside$thlb_area_ha * terra::expanse(inside, transform = FALSE) /
+                             inside$fullArea)
+    }
+    list(area = area, note = note)
   }, error = function(e) fail(conditionMessage(e)))
 }

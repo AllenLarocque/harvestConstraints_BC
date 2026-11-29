@@ -39,8 +39,11 @@ The median green-up age is taken over the zone's pixels from
 `timberSupply::greenupAge()`, the same median that
 `timberSupply::classRotation()` divides by the share. When no pixel of a zone
 has a green-up age, the rule cannot be set: the zone is dropped and a message
-names it. Characters other than letters, digits, `.`, `_` and `-` in a
-`SPECIES_1` code are replaced by `_` in the zone name.
+names it (whatever `verbose`). A share of 0 allows no young stands, so the
+zone gets a `noHarvest` rule (`<zoneLayer>:noHarvest`, same category) instead.
+Characters other than letters, digits, `.`, `_` and `-` in a
+`SPECIES_1` code are replaced by `_` in the zone name; codes that would give
+the same zone name stop the run.
 
 The rules are kept as area shares: "at most `maxShare` of the zone younger than
 `belowAge`". Each planner translates them its own way (a rotation age, a
@@ -53,26 +56,38 @@ Inside the coverage of a published official THLB (TSAs, and the TFLs in
 a pixel is THLB if its yield curve reaches `thlbMinB` g/m2 by `thlbAge`. The
 coverage logic and the yield-curve rule are those of `timberSupply::thlbBC()`.
 
-- `thlbMethod = "matchArea"` (default): per management unit, the
-  `round(sum(fraction))` pixels with the highest fraction are THLB, plus every
-  pixel tied at the cutoff, so the binary THLB area matches the unit's official
-  area in the study area. Pixels with fraction 0 are never THLB. A pixel
-  belongs to the first unit (TSAs, then TFLs) whose polygon covers its centre.
-- `thlbMethod = "threshold"`: pixels with fraction >= `thlbMinFraction` are
-  THLB; the raster is the one `timberSupply::thlbBC()` returns.
+- `thlbMethod = "matchArea"` (default): each unit (TSA, or TFL with a
+  published THLB) is read on its own with
+  `timberSupply::thlbOfficialBC(rasterToMatch, unit, destinationPath)`. Within
+  the unit, the `round(sum(fraction))` pixels with the highest fraction are
+  THLB, plus every pixel tied at the cutoff, so the binary THLB area matches the
+  unit's official area in the study area. Pixels with fraction 0 are never THLB.
+  Units are then combined: a pixel is THLB if any unit marks it.
+- `thlbMethod = "threshold"`: pixels with fraction >= `thlbMinFraction` (one
+  `thlbOfficialBC()` call for all units) are THLB; the raster is the one
+  `timberSupply::thlbBC()` returns.
 
-`thlbReport.csv` has one row per unit: `officialArea_ha` (sum of the official
-polygons' `thlb_area_ha` inside the study area, polygons cut by the boundary
-counted by their share of area inside; NA with a `note` when the downloaded
+If a unit's official THLB cannot be downloaded or read, the run goes on: that
+unit's report row is NA with the error in `note`, and its pixels use the
+yield-curve rule, except where a unit that was read covers them.
+
+`thlbReport.csv` has one row per unit, from the unit's own fractions:
+`officialArea_ha` (sum of the official polygons' `thlb_area_ha` inside the study
+area, polygons across the boundary counted by their share of area inside;
+polygons with NA `thlb_area_ha` dropped and noted; NA with a `note` when the
 geodatabase cannot be read), `rasterisedArea_ha` (sum of fraction x pixel area),
-`binaryArea_ha` (area marked from the official fraction) and `cutoff` (smallest
-fraction marked). The official THLB is downloaded to `inputPath(sim)`.
+`binaryArea_ha` (area the unit marks), `cutoff` (smallest fraction it marks) and
+`note`. The report always uses per-unit reads, so `"threshold"` rasterizes the
+official THLB twice. Areas come from the pixel size: `rasterToMatch` must have a
+projected CRS in metres (the module stops otherwise); an equal-area projection
+such as BC Albers gives true areas. The official THLB is downloaded to
+`inputPath(sim)/THLB`.
 
 ## Outputs
 
 With `.writeOutputs = TRUE` (default), in `outputPath(sim)`:
-`harvestConstraintZones.tif` (one band per zone, named; not written when there
-are no zones), `harvestConstraintRules.csv` and `thlbReport.csv`.
+`harvestConstraintZones.tif` (one band per zone, named; when there are no zones
+it is not written and an older one is removed), `harvestConstraintRules.csv` and `thlbReport.csv`.
 
 ## Parameters
 
@@ -88,11 +103,10 @@ From its `thlbBC` (prefixed): `thlbAge` (160), `thlbMinB` (6000),
 | | PE `harvestConstraintsBC` (+ `thlbBC`) | this module |
 |---|---|---|
 | Output | `spatialConstraints`: one layer per constraint holding a rotation age (NA = no harvest, 0 = does not apply) | `harvestConstraints`: 1/NA zones plus a rule per zone |
-| VQO, community watershed | rotation = median green-up age / maximum share | `maxShareBelowAge` with `belowAge` = the median and `maxShare` = the share |
+| VQO, community watershed | rotation = median green-up age / maximum share | `maxShareBelowAge` with `belowAge` = the median and `maxShare` = the share; a share of 0 is `noHarvest` |
 | Ungulate winter range | one layer; overlapping polygons take the largest rotation | one `minAge` zone per species plus a no-harvest zone; where zones overlap, every rule applies, so the binding age is again the largest |
 | Zone with no green-up age | layer value NA, then 0 (does not apply) | zone and rule dropped, with a message |
 | THLB | separate module, fraction >= `minFraction` | built here; `"matchArea"` by default, `"threshold"` gives `thlbBC`'s raster |
-| THLB download folder | `inputPath(sim)/THLB` | `inputPath(sim)` |
 | Map outputs | `spatialConstraints.tif`, `spatialConstraintsMap.tif` | `harvestConstraintZones.tif`, `harvestConstraintRules.csv`, `thlbReport.csv` |
 
 ## Tests

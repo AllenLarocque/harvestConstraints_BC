@@ -107,6 +107,10 @@ emptyVect <- function() {
 }
 
 # Mock bcAdminPolys and thlbOfficialBC in timberSupply's namespace.
+# `fractions` is either one vector of 100 values (returned for any unit) or a
+# list named by unit, each a vector of 100 values or the string "error" (that
+# unit's read fails). A call for several units (the "threshold" path) combines
+# them as thlbOfficialBC does: the first unit with a value > 0 wins.
 mockThlb <- function(fractions, tsa = rect(0, 1000, 0, 1000, TSA_NUMBER = "40"),
                      tfl = emptyVect(), env = parent.frame()) {
   testthat::local_mocked_bindings(
@@ -114,11 +118,30 @@ mockThlb <- function(fractions, tsa = rect(0, 1000, 0, 1000, TSA_NUMBER = "40"),
       if (match.arg(layer) == "TSA") tsa else tfl
     },
     thlbOfficialBC = function(rasterToMatch, units, destinationPath, fineFactor = 10L) {
-      fractionRaster(fractions)
+      if (!is.list(fractions)) return(fractionRaster(fractions))
+      out <- rep(NA_real_, 100)
+      for (u in units) {
+        f <- fractions[[u]]
+        if (identical(f, "error")) stop("cannot download ", u)
+        if (is.null(f)) next
+        take <- is.na(out) & f > 0
+        out[take] <- f[take]
+      }
+      out[is.na(out)] <- 0
+      fractionRaster(out)
     },
     .package = "timberSupply", .env = env
   )
 }
+
+# Fraction vector with `vals` in the given cells, 0 elsewhere.
+cellFractions <- function(cells, vals) {
+  f <- rep(0, 100)
+  f[cells] <- vals
+  f
+}
+
+colCells <- function(cols) sort(unlist(lapply(cols, function(cl) seq(cl, 100, by = 10))))
 
 thlbCells <- function(r) which(!is.na(terra::values(r, mat = FALSE)) &
                                  terra::values(r, mat = FALSE) == 1)

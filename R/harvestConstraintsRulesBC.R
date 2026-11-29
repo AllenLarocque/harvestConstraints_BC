@@ -57,13 +57,15 @@ harvestConstraintsRulesBC <- function(rasterToMatch, yieldTablesCumulative, yiel
       belowAge = as.numeric(belowAge), source = source)
     invisible()
   }
-  ## maxShareBelowAge zone: belowAge = median green-up age over the zone
+  ## maxShareBelowAge zone: belowAge = median green-up age over the zone.
+  ## A share of 0 allows no young stands at all: a noHarvest rule.
   addShareZone <- function(name, zone, ageGreenup, maxShare, category, source) {
+    if (isTRUE(maxShare == 0))
+      return(addZone(name, zone, "noHarvest", category, source))
     belowAge <- timberSupply::classRotation(zone, ageGreenup, 1)
     if (is.na(belowAge)) {
-      if (verbose > 0)
-        message("harvestConstraintsRulesBC: zone ", name, " has no pixel with a green-up age;",
-                " its rule (belowAge NA) is dropped")
+      message("harvestConstraintsRulesBC: zone ", name, " has no pixel with a green-up age;",
+              " its rule (belowAge NA) is dropped")
       return(invisible())
     }
     if (verbose > 0)
@@ -110,8 +112,16 @@ harvestConstraintsRulesBC <- function(rasterToMatch, yieldTablesCumulative, yiel
     minAge <- unname(uwrConditionalRotation[cond$SPECIES_1])
     cond <- cond[!is.na(minAge)]
     minAge <- minAge[!is.na(minAge)]
-    for (sp in sort(unique(cond$SPECIES_1))) {
-      name <- paste0("ungulateWinterRange_", gsub("[^A-Za-z0-9._-]", "_", sp))
+    species <- sort(unique(cond$SPECIES_1))
+    zoneNames <- paste0("ungulateWinterRange_", gsub("[^A-Za-z0-9._-]", "_", species))
+    if (anyDuplicated(zoneNames))
+      stop("harvestConstraintsRulesBC: SPECIES_1 codes ",
+           paste(species[zoneNames %in% zoneNames[duplicated(zoneNames)]], collapse = ", "),
+           " give the same zone name once characters other than letters, digits, '.', '_'",
+           " and '-' are replaced by '_'")
+    for (k in seq_along(species)) {
+      sp <- species[k]
+      name <- zoneNames[k]
       addZone(name, footprint(cond[cond$SPECIES_1 == sp], name), "minAge", "wildlife", lyr,
               minAge = minAge[cond$SPECIES_1 == sp][1L])
     }

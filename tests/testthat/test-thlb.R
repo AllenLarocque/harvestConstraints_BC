@@ -112,3 +112,94 @@ test_that("an unknown method stops", {
   mockThlb(rowFractions())
   expect_error(runThlb("nearest"), "arg")
 })
+
+test_that("matchArea ranks two side-by-side units within each unit's own fractions", {
+  # tsa40 = columns 1-5, tsa41 = columns 6-10.
+  left <- colCells(1:5); right <- colCells(6:10)
+  fr <- list(tsa40 = cellFractions(left, rep(seq(1, 0.1, by = -0.1), each = 5)),  # sum 27.5 -> 28
+             tsa41 = cellFractions(right, rep(c(0.2, 0.1), length.out = 50)))     # sum 7.5 -> 8
+  tsa <- rbind(rect(0, 500, 0, 1000, TSA_NUMBER = "40"),
+               rect(500, 1000, 0, 1000, TSA_NUMBER = "41"))
+  mockThlb(fr, tsa = tsa)
+  out <- suppressMessages(runThlb("matchArea"))
+  rp <- out$report[order(unit)]
+  expect_identical(rp$unit, c("tsa40", "tsa41"))
+  expect_equal(rp$rasterisedArea_ha, c(27.5, 7.5))
+  # tsa40: 28 highest are rows 1.0-0.5 (30 pixels, tie at 0.5)
+  expect_equal(rp$cutoff, c(0.5, 0.2))
+  expect_equal(rp$binaryArea_ha, c(30, 25))  # tsa41: all 25 pixels tied at 0.2
+  v <- terra::values(out$thlb, mat = FALSE)
+  expect_equal(sum(v[left] %in% 1), 30)
+  expect_equal(sum(v[right] %in% 1), 25)
+})
+
+test_that("a published-THLB TFL inside a TSA polygon gets its own matched report row", {
+  tfl <- rect(800, 1000, 0, 1000, FOREST_FILE_ID = "TFL49")       # columns 9-10
+  tflCells <- colCells(9:10)
+  fr <- list(tsa40 = cellFractions(colCells(1:8), 0.5),           # sum 40
+             TFL49 = cellFractions(tflCells, c(seq(1, 0.1, by = -0.05), 0)))  # sum 10.45 -> 10
+  mockThlb(fr, tsa = rect(0, 1000, 0, 1000, TSA_NUMBER = "40"), tfl = tfl)
+  out <- suppressMessages(runThlb("matchArea"))
+  tr <- out$report[unit == "TFL49"]
+  expect_equal(tr$rasterisedArea_ha, 10.45)
+  expect_equal(tr$binaryArea_ha, 10)
+  expect_equal(tr$cutoff, 0.55)
+  expect_equal(out$report[unit == "tsa40"]$binaryArea_ha, 80)
+  v <- terra::values(out$thlb, mat = FALSE)
+  expect_equal(sum(v[tflCells] %in% 1), 10)
+})
+
+test_that("a failed official read for one unit gives NA with a note; its pixels use yield curves", {
+  tsa <- rbind(rect(0, 500, 0, 1000, TSA_NUMBER = "40"),
+               rect(500, 1000, 0, 1000, TSA_NUMBER = "41"))
+  fr <- list(tsa40 = cellFractions(colCells(1:5), 0.2), tsa41 = "error")
+  mockThlb(fr, tsa = tsa)
+  yield <- yieldFixture(dropPixels = 10)
+  for (m in c("matchArea", "threshold")) {
+    out <- suppressMessages(runThlb(m, yield))
+    rp <- out$report[unit == "tsa41"]
+    expect_true(is.na(rp$rasterisedArea_ha) && is.na(rp$binaryArea_ha) && is.na(rp$cutoff))
+    expect_match(rp$note, "cannot download")
+    v <- terra::values(out$thlb, mat = FALSE)
+    right <- setdiff(colCells(6:10), 10)
+    expect_true(all(v[right] == 1))   # productive curves
+    expect_true(is.na(v[10]))         # no curve
+    # tsa40: 50 pixels at 0.2 (sum 10): all tied, so all marked by matchArea; none by threshold
+    expect_equal(sum(v[colCells(1:5)] %in% 1), if (m == "matchArea") 50 else 0)
+  }
+})
+
+test_that("a lon/lat template is refused for the THLB", {
+  mockThlb(rowFractions())
+  rtm <- terra::rast(nrows = 10, ncols = 10, xmin = -120, xmax = -119, ymin = 50, ymax = 51,
+                     crs = "EPSG:4326", vals = 1)
+  yield <- yieldFixture()
+  expect_error(thlbBCMatched(rtm, yield$yieldTablesCumulative, yield$yieldTablesId,
+                             destinationPath = tempfile(), method = "matchArea"), "projected")
+})
+
+test_that("official polygons with NA thlb_area_ha are dropped and noted", {
+  mockThlb(rowFractions())
+  dp <- tempfile("thlb_")
+  dir.create(file.path(dp, "tsa40"), recursive = TRUE)
+  v <- rbind(rect(0, 500, 0, 1000, thlb_area_ha = 30), rect(500, 1000, 0, 1000, thlb_area_ha = NA))
+  terra::writeVector(v, file.path(dp, "tsa40", "tsa40_thlb.gdb"), filetype = "OpenFileGDB",
+                     layer = "tsa40_thlb")
+  yield <- yieldFixture()
+  out <- suppressMessages(thlbBCMatched(template(), yield$yieldTablesCumulative,
+                                        yield$yieldTablesId, destinationPath = dp,
+                                        method = "matchArea"))
+  expect_equal(out$report$officialArea_ha, 30)
+  expect_match(out$report$note, "1 polygon")
+})
+
+test_that("when a TSA read fails, pixels of a TFL inside it stay on the TFL's own marks", {
+  tfl <- rect(800, 1000, 0, 1000, FOREST_FILE_ID = "TFL49")
+  fr <- list(tsa40 = "error", TFL49 = cellFractions(colCells(9:10), rep(c(1, 0), 10)))
+  mockThlb(fr, tsa = rect(0, 1000, 0, 1000, TSA_NUMBER = "40"), tfl = tfl)
+  out <- suppressMessages(runThlb("matchArea"))
+  v <- terra::values(out$thlb, mat = FALSE)
+  tflCells <- colCells(9:10)
+  expect_equal(sum(v[tflCells] %in% 1), 10)        # TFL marks, zeros not on yield curves
+  expect_true(all(v[colCells(1:8)] == 1))          # failed TSA: productive yield curves
+})
