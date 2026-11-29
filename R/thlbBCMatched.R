@@ -23,7 +23,8 @@
 #' TSA): a failed TFL's polygon always falls back; a failed TSA's polygon falls
 #' back except where a TFL that was read covers it. A unit whose geodatabase
 #' holds no polygon in the study area's bounding box is not a failure: its
-#' fraction is 0 (as in the combined read), so its covered pixels are not THLB. In
+#' fraction is 0 everywhere in its coverage (as in the combined read): its
+#' pixels are THLB only where 0 qualifies ("threshold" with `minFraction = 0`). In
 #' `"threshold"`, a failure of the combined read falls back to per-unit reads
 #' (then the raster can differ from `thlbBC()`, which would stop).
 #'
@@ -41,7 +42,8 @@
 #' where units overlap and need not sum to the raster.
 #'
 #' Areas use the pixel size, so `rasterToMatch` must have a projected CRS
-#' (WKT `PROJCRS`; not geographic or geocentric) in metres (an equal-area projection such as BC Albers gives true areas).
+#' (WKT containing a `PROJCRS`, also when wrapped in a compound or bound CRS;
+#' not geographic or geocentric) in metres (an equal-area projection such as BC Albers gives true areas).
 #'
 #' @param rasterToMatch Template `SpatRaster` (NA outside the study area).
 #' @param yieldTablesCumulative,yieldTablesId From Biomass_yieldTables.
@@ -56,7 +58,7 @@ thlbBCMatched <- function(rasterToMatch, yieldTablesCumulative, yieldTablesId, d
                                             "TFL38", "TFL41", "TFL49", "TFL58", "TFL60")) {
   method <- match.arg(method)
   wkt <- terra::crs(rasterToMatch)
-  if (!grepl("^\\s*PROJCRS", wkt) || terra::is.lonlat(rasterToMatch) ||
+  if (!grepl("PROJCRS[", wkt, fixed = TRUE) || terra::is.lonlat(rasterToMatch) ||
       !isTRUE(terra::linearUnits(rasterToMatch) == 1))
     stop("thlbBCMatched: rasterToMatch must have a projected CRS in metres (e.g. EPSG:3005), ",
          "not a geographic, geocentric or foot-based one, ",
@@ -88,9 +90,10 @@ thlbBCMatched <- function(rasterToMatch, yieldTablesCumulative, yieldTablesId, d
   ## nothing to rasterize); when its geodatabase is there and holds no feature
   ## in the bbox, the unit has fraction 0, as in the combined read.
   readUnit <- function(u) {
-    tryCatch(list(frac = terra::values(timberSupply::thlbOfficialBC(rasterToMatch, u,
-                                                                     destinationPath),
-                                       mat = FALSE), note = NA_character_),
+    tryCatch({
+      fr <- timberSupply::thlbOfficialBC(rasterToMatch, u, destinationPath)
+      list(frac = terra::values(fr, mat = FALSE), note = NA_character_)
+    },
              error = function(e) {
                if (identical(officialFeatureCount(u, rasterToMatch, destinationPath), 0L))
                  return(list(frac = rep(0, nCell), note = NA_character_))
@@ -144,10 +147,12 @@ thlbBCMatched <- function(rasterToMatch, yieldTablesCumulative, yieldTablesId, d
       if (!length(idx)) return(rep(FALSE, nCell))
       Reduce(`|`, lapply(idx, inPoly))
     }
-    failed <- anyOf(which(!ok & isTFL)) |
-      (anyOf(which(!ok & !isTFL)) & !anyOf(which(ok & isTFL)))
-    m[failed & m %in% FALSE] <- NA
+    failedTSA <- anyOf(which(!ok & !isTFL)) & !anyOf(which(ok & isTFL))
+    m[failedTSA & m %in% FALSE] <- NA
     for (pu in perUnit) if (!is.null(pu$marked)) m[pu$marked] <- TRUE
+    ## a failed TFL falls back over its whole polygon, whatever a TSA marks there
+    ## (TFL over TSA, as in thlbBC's coverage); applied after all marks
+    m[anyOf(which(!ok & isTFL)) & inCover] <- NA
     m
   }
   marked <- if (method == "threshold") {

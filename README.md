@@ -72,8 +72,9 @@ unit's report row is NA with the error in `note`, and its pixels use the
 yield-curve rule. As in `thlbBC()`'s coverage, a TFL takes precedence over a
 TSA: a failed TFL always falls back; a failed TSA falls back except where a TFL
 that was read covers it. A unit whose geodatabase has no polygon in the study
-area's bounding box is not a failure: its fraction is 0, so its covered pixels
-are not THLB (as in the combined read).
+area's bounding box is not a failure: its fraction is 0 everywhere in its
+coverage (as in the combined read), so its pixels are THLB only where 0
+qualifies (`"threshold"` with `thlbMinFraction = 0`).
 
 `thlbReport.csv` has one row per unit, from the unit's own fractions:
 `officialArea_ha` (sum of the official polygons' `thlb_area_ha` inside the study
@@ -85,8 +86,8 @@ geodatabase cannot be read), `rasterisedArea_ha` (sum of fraction x pixel area),
 official THLB twice. Each row comes from that unit's own fractions (under
 `"threshold"`, marks limited to the unit's own covered polygon), so where units
 overlap, area can be counted in two rows and the rows need not sum to the raster. Areas come from the pixel size: `rasterToMatch` must have a
-projected CRS in metres (the module stops on geographic, geocentric or
-foot-based ones); an equal-area projection
+projected CRS in metres, possibly inside a compound or bound CRS (the module
+stops on geographic, geocentric or foot-based ones); an equal-area projection
 such as BC Albers gives true areas. The official THLB is downloaded to
 `inputPath(sim)/THLB`.
 

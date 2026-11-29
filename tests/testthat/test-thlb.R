@@ -269,3 +269,43 @@ test_that("geocentric and foot-based CRSs are refused for the THLB", {
                  "projected", info = crs)
   }
 })
+
+test_that("a failed TFL inside a read TSA with positive fractions there follows yield curves", {
+  tfl <- rect(800, 1000, 0, 1000, FOREST_FILE_ID = "TFL49")
+  tflCells <- colCells(9:10)
+  # the TSA's own fractions are high inside the TFL polygon too
+  fr <- list(tsa40 = cellFractions(colCells(1:10), 0.9), TFL49 = "error")
+  mockThlb(fr, tsa = rect(0, 1000, 0, 1000, TSA_NUMBER = "40"), tfl = tfl)
+  yield <- yieldFixture(dropPixels = tflCells[1:4])   # four TFL pixels without a curve
+  for (m in c("matchArea", "threshold")) {
+    out <- suppressMessages(runThlb(m, yield))
+    v <- terra::values(out$thlb, mat = FALSE)
+    expect_true(all(is.na(v[tflCells[1:4]])), info = m)   # no curve: not THLB
+    expect_true(all(v[tflCells[-(1:4)]] == 1), info = m)  # productive curve
+    expect_true(all(v[colCells(1:8)] == 1), info = m)     # TSA marks outside the TFL
+  }
+  out <- suppressMessages(runThlb("threshold", yield, minFraction = 0))
+  v <- terra::values(out$thlb, mat = FALSE)
+  expect_true(all(is.na(v[tflCells[1:4]])))
+  expect_true(all(v[colCells(1:8)] == 1))
+})
+
+test_that("a projected metre CRS wrapped as a compound CRS is accepted", {
+  mockThlb(rowFractions())
+  yield <- yieldFixture()
+  rtm <- terra::rast(nrows = 10, ncols = 10, xmin = 0, xmax = 1000, ymin = 0, ymax = 1000,
+                     crs = "EPSG:3005+5703", vals = 1)
+  out <- suppressMessages(thlbBCMatched(rtm, yield$yieldTablesCumulative, yield$yieldTablesId,
+                                        destinationPath = tempfile(), method = "matchArea"))
+  expect_length(thlbCells(out$thlb), 60L)
+})
+
+test_that("a failed per-unit read reports the real error", {
+  tsa <- rbind(rect(0, 500, 0, 1000, TSA_NUMBER = "40"),
+               rect(500, 1000, 0, 1000, TSA_NUMBER = "41"))
+  mockThlb(list(tsa40 = cellFractions(colCells(1:5), 0.5), tsa41 = "error"), tsa = tsa)
+  out <- suppressMessages(runThlb("matchArea"))
+  expect_match(out$report[unit == "tsa41"]$note, "official THLB not read: cannot download tsa41",
+               fixed = TRUE)
+  expect_no_match(out$report[unit == "tsa41"]$note, "evaluating the argument", fixed = TRUE)
+})
