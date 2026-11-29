@@ -13,7 +13,7 @@ defineModule(sim, list(
            email = "38874024+AllenLarocque@users.noreply.github.com")
   ),
   childModules = character(0),
-  version = list(harvestConstraints_BC = "0.0.1"),
+  version = list(harvestConstraints_BC = "0.0.2"),
   spatialExtent = terra::ext(rep(0, 4)),
   timeframe = as.POSIXlt(c(NA, NA)),
   timeunit = "year",
@@ -23,7 +23,7 @@ defineModule(sim, list(
   loadOrder = list(after = c("Biomass_yieldTables")),
   reqdPkgs = list("data.table", "terra", "sf", "bcdata", "SpaDES.core",
                   "PredictiveEcology/timberSupply@development (>= 0.0.0.9005)",
-                  "AllenLarocque/integrationSchemas@ad32a551db5adeb0ad5c640e83896e87d1329785 (>= 0.1.0)"),
+                  "AllenLarocque/integrationSchemas@36550efbcc55660da17089c56a44509da4b50535 (>= 0.2.0)"),
   parameters = bindrows(
     defineParameter("greenupShare", "numeric", c(`3` = 0.026, `5` = 0.063, `6` = 0.085, `8.5` = 0.140), 0, 1,
                     paste("Share of a yield curve's maximum B at which a stand is taken to reach green-up",
@@ -52,17 +52,25 @@ defineModule(sim, list(
                     paste("Rotation in conditional-harvest ungulate winter range, by SPECIES_1. Mule deer:",
                           "the 100 Mile House TSR's 120/160/200 by habitat class (middle). Goat: min 33%",
                           "> 100 yr gives 100 / 0.67. Moose and caribou: from the TSR cover rules.",
-                          "No-harvest zones are always no harvest. Used as the minAge of one zone per species;",
-                          "species not listed are dropped.")),
+                          "No-harvest zones are always no harvest. Used as the rotationAge of one",
+                          "`rotation` rule (zone) per species; species not listed are dropped.")),
     defineParameter("includeDeferrals", "logical", FALSE, NA, NA,
                     paste("Scenario: old-growth priority deferral areas as no harvest. Not in the base case",
                           "(100 Mile House TSR 2024).")),
     defineParameter("verbose", "numeric", 1, 0, NA, "Print the belowAge of each area-share zone (dropped rules are always reported)."),
     defineParameter("thlbMethod", "character", "matchArea", NA, NA,
                     paste("How the official THLB fraction becomes a 1/NA THLB: \"matchArea\" marks, per",
-                          "management unit, the highest-fraction pixels until the unit's official THLB",
-                          "area is matched (ties at the cutoff included); \"threshold\" marks pixels with",
-                          "fraction >= thlbMinFraction (as timberSupply::thlbBC()).")),
+                          "management unit and within the cells it owns (a published-THLB TFL owns its",
+                          "polygon; a TSA the rest of its polygon), the highest-fraction pixels until",
+                          "the unit's official THLB area is matched (ties at the cutoff included);",
+                          "\"threshold\" marks pixels with fraction >= thlbMinFraction (as",
+                          "timberSupply::thlbBC()).")),
+    defineParameter("thlbReadFailure", "character", "stop", NA, NA,
+                    paste("What to do when a unit's official THLB cannot be downloaded or read:",
+                          "\"stop\" stops init with a message naming the unit and the error;",
+                          "\"yieldCurves\" uses the yield-curve rule on that unit's cells and",
+                          "reports the unit with NA areas and the error in `note`. A unit with no",
+                          "official polygon in the study area's bounding box is not a failure.")),
     defineParameter("thlbAge", "integer", 160L, 1L, NA,
                     "Stand age at which the yield-table biomass is compared with `thlbMinB`."),
     defineParameter("thlbMinB", "numeric", 6000, 0, NA,
@@ -122,7 +130,8 @@ harvestConstraintsBCInit <- function(sim) {
   th <- thlbBCMatched(sim$rasterToMatch, sim$yieldTablesCumulative, sim$yieldTablesId,
                       destinationPath = file.path(inputPath(sim), "THLB"), method = method,
                       age = P(sim)$thlbAge, minB = P(sim)$thlbMinB,
-                      minFraction = P(sim)$thlbMinFraction, availableTFLs = P(sim)$availableTFLs)
+                      minFraction = P(sim)$thlbMinFraction, availableTFLs = P(sim)$availableTFLs,
+                      readFailure = P(sim)$thlbReadFailure)
   integrationSchemas::validateThlb(th$thlb, sim$rasterToMatch)
   sim$thlb <- th$thlb
 

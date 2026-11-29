@@ -36,6 +36,8 @@ test_that("init builds harvestConstraints and thlb and writes the outputs", {
   expect_identical(names(z), names(sim$harvestConstraints$zones))
   rules <- data.table::fread(file.path(op, "harvestConstraintRules.csv"))
   expect_identical(rules$ruleID, sim$harvestConstraints$rules$ruleID)
+  expect_identical(rules[zoneLayer == "ungulateWinterRange_M-ODHE"]$type, "rotation")
+  expect_equal(rules[zoneLayer == "ungulateWinterRange_M-ODHE"]$rotationAge, 160)
   rp <- data.table::fread(file.path(op, "thlbReport.csv"))
   expect_identical(rp$unit, "tsa40")
 })
@@ -111,4 +113,18 @@ test_that("a cached init still writes the outputs (written in their own event)",
     expect_identical(readLines(file.path(op2, f)), readLines(file.path(op1, f)))
   expect_equal(terra::values(terra::rast(file.path(op2, files[1]))),
                terra::values(terra::rast(file.path(op1, files[1]))))
+})
+
+test_that("thlbReadFailure: 'stop' (default) stops init naming the unit; 'yieldCurves' falls back", {
+  mockLayers(list())
+  tsa <- rbind(rect(0, 500, 0, 1000, TSA_NUMBER = "40"),
+               rect(500, 1000, 0, 1000, TSA_NUMBER = "41"))
+  mockThlb(list(tsa40 = cellFractions(colCells(1:5), 0.5), tsa41 = "error"), tsa = tsa)
+  expect_error(suppressMessages(spades(makeSim(), debug = FALSE)),
+               "tsa41.*cannot download tsa41")
+  sim <- suppressMessages(spades(makeSim(list(thlbReadFailure = "yieldCurves")), debug = FALSE))
+  rp <- sim$thlbReport[unit == "tsa41"]
+  expect_true(is.na(rp$rasterisedArea_ha))
+  expect_match(rp$note, "cannot download")
+  expect_true(all(terra::values(sim$thlb, mat = FALSE)[colCells(6:10)] == 1))
 })
