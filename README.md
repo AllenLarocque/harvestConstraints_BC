@@ -9,7 +9,7 @@ Columbia land base that harvest planners share, in the schemas of
 - `sim$harvestConstraints`: harvest-constraint zones (1/NA layers) and one rule
   per zone (`integrationSchemas::validateHarvestConstraints()`).
 
-Everything is built once, in `init`. The module loads after
+Everything is built once, in `init`. The output files are written in a separate event (`writeOutputs`), so a run that takes `init` from the cache still writes them. The module loads after
 `Biomass_yieldTables`, whose `yieldTablesCumulative` and `yieldTablesId` it
 reads with `rasterToMatch`. Data come through
 [timberSupply](https://github.com/PredictiveEcology/timberSupply) (BC Data
