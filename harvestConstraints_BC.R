@@ -23,7 +23,7 @@ defineModule(sim, list(
   loadOrder = list(after = c("Biomass_yieldTables")),
   reqdPkgs = list("data.table", "terra", "sf", "bcdata", "SpaDES.core",
                   "PredictiveEcology/timberSupply@development (>= 0.0.0.9005)",
-                  "AllenLarocque/integrationSchemas@bae4783faeea98661b6e121f15d5a71e910a0be8 (>= 0.4.1)"),
+                  "AllenLarocque/integrationSchemas@01338509071db53fe0e07d57b9ca8772f06f9ada (>= 0.4.2)"),
   parameters = bindrows(
     defineParameter("greenupShare", "numeric", c(`3` = 0.026, `5` = 0.063, `6` = 0.085, `8.5` = 0.140), 0, 1,
                     paste("Share of a yield curve's maximum B at which a stand is taken to reach green-up",
