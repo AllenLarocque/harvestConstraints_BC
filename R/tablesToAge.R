@@ -10,7 +10,8 @@
 tablesToAge <- function(yieldTablesCumulative, age) {
   top <- max(yieldTablesCumulative$age)
   if (top < age)
-    stop("The yield tables stop at age ", top, ", before thlbAge (", age, ").", call. = FALSE)
+    stop("The yield tables stop at age ", top, ", before thlbAge (", age, "). ",
+         "Make them reach thlbAge (Biomass_yieldTables' maxAge) or lower thlbAge.", call. = FALSE)
   keep <- yieldTablesCumulative$age <= age # not `[age <= age, ]`: data.table would read both as the column
   data.table::copy(yieldTablesCumulative[keep, ])
 }

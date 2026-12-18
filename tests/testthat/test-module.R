@@ -1,10 +1,9 @@
 suppressPackageStartupMessages(library(SpaDES.core))
 
 makeSim <- function(params = list(), env = parent.frame(), outputPath = tempfile("hc_out_"),
-                    cachePath = tempfile("hc_cache_")) {
+                    cachePath = tempfile("hc_cache_"), yield = yieldFixture()) {
   # Offline tests: do not let simInit install or update reqdPkgs.
   withr::local_options(list(spades.useRequire = FALSE), .local_envir = env)
-  yield <- yieldFixture()
   SpaDES.core::simInit(
     times = list(start = 0, end = 1),
     modules = "harvestConstraints_BC",
@@ -127,4 +126,31 @@ test_that("thlbReadFailure: 'stop' (default) stops init naming the unit; 'yieldC
   expect_true(is.na(rp$rasterisedArea_ha))
   expect_match(rp$note, "cannot download")
   expect_true(all(terra::values(sim$thlb, mat = FALSE)[colCells(6:10)] == 1))
+})
+
+test_that("init reads the yield tables only up to thlbAge: longer tables give the same green-up age", {
+  mockLayers(setNames(list(rect(0, 500, 0, 1000, REC_EVQO_CODE = "PR")), layerNames["vli"]))
+  mockThlb(rowFractions())
+  # Biomass keeps rising to age 300, so a green-up age read from the full tables
+  # (share of the maximum) differs from the one read from tables cut at 160.
+  rising <- function(id, start, maxAge) {
+    ages <- 0:maxAge
+    data.table::data.table(yieldTableIndex = id, age = ages, speciesCode = "Pinu_con",
+                           biomass = ifelse(ages < start, 0, 20000 * pmin(1, ages / 300)))
+  }
+  mk <- function(maxAge) {
+    y <- yieldFixture()
+    y$yieldTablesCumulative <- rbind(rising(1L, 15, maxAge), rising(2L, 25, maxAge))
+    y
+  }
+  belowAge <- function(maxAge)
+    suppressMessages(spades(makeSim(yield = mk(maxAge)), debug = FALSE))$harvestConstraints$rules$belowAge
+  cut <- belowAge(160L)
+  expect_false(anyNA(cut))
+  expect_identical(belowAge(300L), cut)
+  # The two table lengths really differ when read in full.
+  full <- function(maxAge) timberSupply::greenupAge(template(), mk(maxAge)$yieldTablesCumulative,
+    mk(maxAge)$yieldTablesId,
+    timberSupply::greenupShareAt(5, c(`3` = 0.026, `5` = 0.063, `6` = 0.085, `8.5` = 0.140)), 6000)
+  expect_false(isTRUE(all.equal(terra::values(full(160L)), terra::values(full(300L)))))
 })
