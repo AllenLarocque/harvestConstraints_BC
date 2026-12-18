@@ -13,7 +13,7 @@ defineModule(sim, list(
            email = "38874024+AllenLarocque@users.noreply.github.com")
   ),
   childModules = character(0),
-  version = list(harvestConstraints_BC = "0.0.2"),
+  version = list(harvestConstraints_BC = "0.0.3"),
   spatialExtent = terra::ext(rep(0, 4)),
   timeframe = as.POSIXlt(c(NA, NA)),
   timeunit = "year",
@@ -72,7 +72,9 @@ defineModule(sim, list(
                           "reports the unit with NA areas and the error in `note`. A unit with no",
                           "official polygon in the study area's bounding box is not a failure.")),
     defineParameter("thlbAge", "integer", 160L, 1L, NA,
-                    "Stand age at which the yield-table biomass is compared with `thlbMinB`."),
+                    paste("Stand age at which the yield-table biomass is compared with `thlbMinB`. The yield tables are",
+                          "read only up to this age, so longer tables from Biomass_yieldTables change neither the",
+                          "THLB nor the green-up ages.")),
     defineParameter("thlbMinB", "numeric", 6000, 0, NA,
                     paste("Total aboveground biomass (g/m2, all species) a yield curve must reach by `thlbAge`",
                           "to be harvestable. 6000 g/m2 is about 100 m3/ha, the low-productivity rule of",
@@ -127,7 +129,8 @@ doEvent.harvestConstraints_BC <- function(sim, eventTime, eventType) {
 
 harvestConstraintsBCInit <- function(sim) {
   method <- match.arg(P(sim)$thlbMethod, c("threshold", "matchArea"))
-  th <- thlbBCMatched(sim$rasterToMatch, sim$yieldTablesCumulative, sim$yieldTablesId,
+  tables <- tablesToAge(sim$yieldTablesCumulative, P(sim)$thlbAge)
+  th <- thlbBCMatched(sim$rasterToMatch, tables, sim$yieldTablesId,
                       destinationPath = file.path(inputPath(sim), "THLB"), method = method,
                       age = P(sim)$thlbAge, minB = P(sim)$thlbMinB,
                       minFraction = P(sim)$thlbMinFraction, availableTFLs = P(sim)$availableTFLs,
@@ -136,7 +139,7 @@ harvestConstraintsBCInit <- function(sim) {
   sim$thlb <- th$thlb
 
   sim$harvestConstraints <- harvestConstraintsRulesBC(
-    sim$rasterToMatch, sim$yieldTablesCumulative, sim$yieldTablesId,
+    sim$rasterToMatch, tables, sim$yieldTablesId,
     greenupShare = P(sim)$greenupShare, minMaxB = P(sim)$minMaxB,
     vqoMaxDisturbed = P(sim)$vqoMaxDisturbed, vegHeight = P(sim)$vegHeight,
     cwMaxDisturbed = P(sim)$cwMaxDisturbed, cwHeight = P(sim)$cwHeight,
